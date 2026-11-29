@@ -1,0 +1,20 @@
+# Local stack in one command:  docker compose up --build
+# Then open http://localhost:5266/admin  (the Android emulator reaches it at http://10.0.2.2:5266/).
+# Development settings: SQLite database with demo reports, Swagger at /swagger.
+# Admin password: set SAFESPOT_ADMIN_PASSWORD in a .env file (12+ characters), otherwise a random one
+# is printed once in the logs:  docker compose logs api | grep "Development administrator"
+services:
+  api:
+    build: .
+    ports:
+      - "5266:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: "Data Source=/app/App_Data/safespot-dev.db"
+      Admin__Password: ${SAFESPOT_ADMIN_PASSWORD:-}
+    volumes:
+      - safespot-data:/app/App_Data
+    restart: unless-stopped
+
+volumes:
+  safespot-data:
