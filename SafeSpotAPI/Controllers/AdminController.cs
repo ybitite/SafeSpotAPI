@@ -3,9 +3,12 @@ using Microsoft.EntityFrameworkCore;
 using System.Threading.Tasks;
 using SafeSpotAPI.Models;  
 using SafeSpotAPI.Data;    // Pour accéder au DbContext
+using SafeSpotAPI.Security;
 
 namespace SafeSpotAPI.Controllers
 {
+    // /Admin/Index: same moderation panel as /admin, same protection.
+    [AdminBasicAuth]
     public class AdminController : Controller
     {
         private readonly ReportDbContext _context;

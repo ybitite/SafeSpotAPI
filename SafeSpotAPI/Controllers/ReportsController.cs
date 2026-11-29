@@ -1,17 +1,30 @@
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using SafeSpotAPI.Data;
 using SafeSpotAPI.Models;
-using System.Collections.Generic;
+using SafeSpotAPI.Security;
 
 namespace SafeSpotAPI.Controllers
 {
-
+    /// <summary>
+    /// Public API used by the SafeSpot Android app (list validated reports, submit a report)
+    /// and moderation endpoints used by the admin panel (validate, reject, delete).
+    /// </summary>
     [Route("api/reports")]
     [ApiController]
     public class ReportsController : Controller
     {
+        /// <summary>Maximum size of one uploaded file (image or audio).</summary>
+        private const long MaxFileSize = 10 * 1024 * 1024;
+
+        // Only these extensions are stored. Anything else (.html, .svg, .js, .exe...) is refused,
+        // because uploads are served back from /uploads on the same origin as the admin panel.
+        private static readonly HashSet<string> AllowedImageExtensions =
+            new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic" };
+
+        private static readonly HashSet<string> AllowedAudioExtensions =
+            new(StringComparer.OrdinalIgnoreCase) { ".m4a", ".mp4", ".aac", ".3gp", ".mp3", ".ogg", ".wav" };
+
         private readonly ReportDbContext _db;
         private readonly ILogger<ReportsController> _logger;
         private readonly IWebHostEnvironment _webHostEnvironment;
@@ -23,13 +36,15 @@ namespace SafeSpotAPI.Controllers
             _webHostEnvironment = webHostEnvironment;
         }
 
+        /// <summary>Lists the validated reports (shown on the map of the app).</summary>
         [HttpGet]
         public async Task<ActionResult<IEnumerable<ReportValidated>>> GetReports()
         {
-            return await _db.ValidatedReports.ToListAsync();
+            return await _db.ValidatedReports.AsNoTracking().ToListAsync();
         }
 
-        [HttpGet("{id}")]
+        /// <summary>Gets one validated report.</summary>
+        [HttpGet("{id:int}")]
         public async Task<ActionResult<ReportValidated>> GetReport(int id)
         {
             var reportValidated = await _db.ValidatedReports.FindAsync(id);
@@ -38,130 +53,129 @@ namespace SafeSpotAPI.Controllers
             return reportValidated;
         }
 
+        /// <summary>
+        /// Submits a new report (multipart/form-data): description, longitude, latitude, date_Time,
+        /// and optional "image" and "audio" files. The report waits for moderation.
+        /// </summary>
         [HttpPost]
+        [RequestSizeLimit(2 * MaxFileSize + 64 * 1024)]
         public async Task<ActionResult<Report>> AddReport([FromForm] Report report, IFormFile? image, IFormFile? audio)
         {
-            _logger.LogInformation("AddReport action called.");
-
             if (report == null)
             {
-                _logger.LogError("AddReport: report is null.");
-                return BadRequest("Le rapport ne peut pas être vide");
+                return BadRequest("Report data is missing.");
             }
 
-            _logger.LogInformation($"AddReport: Report data - Description: {report.Description}, Longitude: {report.Longitude}, Latitude: {report.Latitude}, Date_Time: {report.Date_Time}");
+            // Fields set by the server only.
+            report.Id = 0;
+            report.Image = null;
+            report.Audio = null;
 
-            // Gestion de l'image
+            _logger.LogInformation("AddReport: Longitude {Longitude}, Latitude {Latitude}, Date_Time {DateTime}",
+                report.Longitude, report.Latitude, report.Date_Time);
+
             if (image != null && image.Length > 0)
             {
-                _logger.LogInformation($"AddReport: Image received - FileName: {image.FileName}, Length: {image.Length}");
-
-                var fileName = Guid.NewGuid().ToString() + Path.GetExtension(image.FileName);
-                var filePath = Path.Combine(_webHostEnvironment.ContentRootPath, "wwwroot", "uploads", fileName);
-
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath));
-
-                try
-                {
-                    using (var fileStream = new FileStream(filePath, FileMode.Create))
-                    {
-                        await image.CopyToAsync(fileStream);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error saving image to disk.");
-                    return StatusCode(500, "Error saving image.");
-                }
-
+                var (fileName, error) = await SaveUploadAsync(image, AllowedImageExtensions);
+                if (error != null)
+                    return error;
                 report.Image = fileName;
             }
-            else
-            {
-                _logger.LogInformation("AddReport: No image received.");
-            }
 
-            // Gestion de l'audio
             if (audio != null && audio.Length > 0)
             {
-                _logger.LogInformation($"AddReport: Audio received - FileName: {audio.FileName}, Length: {audio.Length}");
-
-                var audioFileName = Guid.NewGuid().ToString() + Path.GetExtension(audio.FileName);
-                var audioFilePath = Path.Combine(_webHostEnvironment.ContentRootPath, "wwwroot", "uploads", audioFileName);
-
-                Directory.CreateDirectory(Path.GetDirectoryName(audioFilePath));
-
-                try
-                {
-                    using (var fileStream = new FileStream(audioFilePath, FileMode.Create))
-                    {
-                        await audio.CopyToAsync(fileStream);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error saving audio to disk.");
-                    return StatusCode(500, "Error saving audio.");
-                }
-
-                report.Audio = audioFileName;
-            }
-            else
-            {
-                _logger.LogInformation("AddReport: No audio received.");
+                var (fileName, error) = await SaveUploadAsync(audio, AllowedAudioExtensions);
+                if (error != null)
+                    return error;
+                report.Audio = fileName;
             }
 
             _db.Reports.Add(report);
             await _db.SaveChangesAsync();
-
-            _logger.LogInformation($"AddReport: Report added successfully - ID: {report.Id}");
+            _logger.LogInformation("AddReport: Report added successfully - ID: {Id}", report.Id);
 
             return CreatedAtAction(nameof(GetReport), new { id = report.Id }, report);
         }
-        public class ValidateRequest
+
+        /// <summary>
+        /// Saves an uploaded file under wwwroot/uploads with a random name (GUID) and a whitelisted extension.
+        /// </summary>
+        private async Task<(string? FileName, ActionResult? Error)> SaveUploadAsync(IFormFile file, HashSet<string> allowedExtensions)
         {
-            public string Comment { get; set; }
+            var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
+            if (!allowedExtensions.Contains(extension))
+            {
+                _logger.LogWarning("Upload refused: extension {Extension} not allowed.", extension);
+                return (null, BadRequest($"File type '{extension}' is not allowed."));
+            }
+            if (file.Length > MaxFileSize)
+            {
+                return (null, BadRequest("File is too large (10 MB maximum)."));
+            }
+
+            var fileName = Guid.NewGuid().ToString() + extension;
+            var uploadsDirectory = Path.Combine(_webHostEnvironment.ContentRootPath, "wwwroot", "uploads");
+            Directory.CreateDirectory(uploadsDirectory);
+            var filePath = Path.Combine(uploadsDirectory, fileName);
+
+            try
+            {
+                await using var fileStream = new FileStream(filePath, FileMode.Create);
+                await file.CopyToAsync(fileStream);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error saving upload to disk.");
+                return (null, StatusCode(500, "Error saving file."));
+            }
+
+            return (fileName, null);
         }
 
-        [HttpPost("validate/{id}")]
+        public class ValidateRequest
+        {
+            public string? Comment { get; set; }
+
+            /// <summary>Description possibly corrected by the moderator (optional).</summary>
+            public string? Description { get; set; }
+        }
+
+        /// <summary>Validates a pending report: it is moved to ValidatedReports and becomes public.</summary>
+        [HttpPost("validate/{id:int}")]
+        [AdminBasicAuth]
         public async Task<IActionResult> ValidateReport(int id, [FromForm] ValidateRequest request)
         {
-            if (request == null || string.IsNullOrEmpty(request.Comment))
+            if (request == null || string.IsNullOrWhiteSpace(request.Comment))
                 return BadRequest("Le commentaire est requis pour la validation.");
 
-            // Recherche du rapport dans la table Reports
             var report = await _db.Reports.FindAsync(id);
             if (report == null)
                 return NotFound();
 
-            // Création du rapport validé
             var validatedReport = new ReportValidated
             {
                 Longitude = report.Longitude,
                 Latitude = report.Latitude,
                 Date_Time = report.Date_Time,
-                Description = report.Description,
+                // The admin panel lets the moderator correct the description before publishing it.
+                Description = string.IsNullOrWhiteSpace(request.Description) ? report.Description : request.Description.Trim(),
                 Image = report.Image,
                 Audio = report.Audio,
-                Comment = request.Comment,
+                Comment = request.Comment.Trim(),
                 Date_Time_Validation = DateTime.UtcNow
             };
 
-            // Ajouter le rapport validé dans la table ValidatedReports
             _db.ValidatedReports.Add(validatedReport);
-
-
-            // Supprimer le rapport de la table Reports
             _db.Reports.Remove(report);
-
-            // Sauvegarder les modifications dans la base de données
             await _db.SaveChangesAsync();
 
-            // Redirection vers la page d'administration après validation
-            return Redirect("https://safespotapi20250207214631.azurewebsites.net/admin");
+            // Back to the admin panel (relative URL: works locally and on any host).
+            return Redirect("/admin");
         }
 
-        [HttpDelete("{id}")]
+        /// <summary>Rejects (deletes) a pending report.</summary>
+        [HttpDelete("{id:int}")]
+        [AdminBasicAuth]
         public async Task<IActionResult> DeleteReport(int id)
         {
             var report = await _db.Reports.FindAsync(id);
@@ -170,10 +184,12 @@ namespace SafeSpotAPI.Controllers
 
             _db.Reports.Remove(report);
             await _db.SaveChangesAsync();
-
             return NoContent();
         }
-        [HttpDelete("DeleteValidated/{id}")]
+
+        /// <summary>Deletes a validated report (removes it from the map).</summary>
+        [HttpDelete("DeleteValidated/{id:int}")]
+        [AdminBasicAuth]
         public async Task<IActionResult> DeleteReportValidated(int id)
         {
             var reportValidated = await _db.ValidatedReports.FindAsync(id);
@@ -182,20 +198,20 @@ namespace SafeSpotAPI.Controllers
 
             _db.ValidatedReports.Remove(reportValidated);
             await _db.SaveChangesAsync();
-
             return NoContent();
         }
 
+        /// <summary>Moderation panel (also reachable at /admin).</summary>
         [HttpGet("admin")]
+        [AdminBasicAuth]
         public async Task<IActionResult> AdminPanel()
         {
             var viewModel = new AdminViewModel
             {
-                PendingReports = await _db.Reports.ToListAsync(),
-                ValidatedReports = await _db.ValidatedReports.ToListAsync()
+                PendingReports = await _db.Reports.AsNoTracking().ToListAsync(),
+                ValidatedReports = await _db.ValidatedReports.AsNoTracking().ToListAsync()
             };
-
-            return View(viewModel);
+            return View("~/Views/Admin/AdminPanel.cshtml", viewModel);
         }
     }
 }
