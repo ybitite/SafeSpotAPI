@@ -1,206 +1,140 @@
-@model SafeSpotAPI.Models.AdminViewModel
-<!DOCTYPE html>
-<html lang="fr">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Admin Panel</title>
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <style>
-        body {
-            background-color: #f8f9fa;
+@model AdminIndexViewModel
+@{
+    ViewData["Title"] = "Reports";
+    string OsmLink(double lat, double lon) =>
+        $"https://www.openstreetmap.org/?mlat={lat.ToString(System.Globalization.CultureInfo.InvariantCulture)}&mlon={lon.ToString(System.Globalization.CultureInfo.InvariantCulture)}#map=18/{lat.ToString(System.Globalization.CultureInfo.InvariantCulture)}/{lon.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    string PageUrl(int pending, int validated) =>
+        Url.Action("Index", new { pendingPage = pending, validatedPage = validated, search = Model.Search })!;
+}
+
+<section class="card shadow-sm mb-4">
+    <div class="card-body">
+        <h1 class="h4 mb-1">Pending reports <span class="badge text-bg-warning">@Model.Pending.Total</span></h1>
+        <p class="text-muted small">Oldest first. Validating publishes the report on the app map; rejecting deletes it with its files.</p>
+
+        @if (Model.Pending.Total == 0)
+        {
+            <p class="mb-0">Nothing to moderate.</p>
         }
-
-        .container {
-            margin-top: 30px;
+        else
+        {
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead class="table-light">
+                        <tr><th>#</th><th>Incident</th><th>Media</th><th class="w-50">Decision</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var report in Model.Pending.Items)
+                        {
+                            <tr>
+                                <td>@report.Id</td>
+                                <td class="small">
+                                    <div>@report.Date_Time.ToString("yyyy-MM-dd HH:mm") UTC</div>
+                                    <a href="@OsmLink(report.Latitude, report.Longitude)" target="_blank" rel="noopener noreferrer">View on map</a>
+                                    <div class="text-muted">received @report.CreatedAt.ToString("yyyy-MM-dd HH:mm")</div>
+                                </td>
+                                <td>
+                                    @if (!string.IsNullOrEmpty(report.Image))
+                                    {
+                                        <img src="/uploads/@report.Image" alt="Photo of report @report.Id" class="report-image" data-full-src="/uploads/@report.Image" />
+                                    }
+                                    @if (!string.IsNullOrEmpty(report.Audio))
+                                    {
+                                        <audio controls preload="none" src="/uploads/@report.Audio" class="d-block mt-1"></audio>
+                                    }
+                                </td>
+                                <td>
+                                    <form method="post" asp-action="Validate" asp-route-id="@report.Id" class="mb-2">
+                                        <label class="form-label small mb-0" for="description-@report.Id">Description (can be corrected)</label>
+                                        <textarea name="description" id="description-@report.Id" class="form-control form-control-sm mb-1" rows="2" maxlength="2000">@report.Description</textarea>
+                                        <label class="form-label small mb-0" for="comment-@report.Id">Public comment</label>
+                                        <textarea name="comment" id="comment-@report.Id" class="form-control form-control-sm mb-1" rows="1" maxlength="1000" required></textarea>
+                                        <button type="submit" class="btn btn-success btn-sm">Validate</button>
+                                    </form>
+                                    <form method="post" asp-action="Reject" asp-route-id="@report.Id" class="d-flex gap-1" data-confirm="Reject and delete report #@report.Id?">
+                                        <input type="text" name="reason" class="form-control form-control-sm" placeholder="Reason (journal only)" maxlength="1000" />
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">Reject</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <partial name="_Pager" model="(Model.Pending.Page, Model.Pending.TotalPages, (Func<int, string>)(p => PageUrl(p, Model.Validated.Page)))" />
         }
+    </div>
+</section>
 
-        .card {
-            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-            border-radius: 10px;
-            margin-bottom: 20px;
-        }
-
-        .table th, .table td {
-            vertical-align: middle;
-        }
-
-        .report-image {
-            max-width: 100px;
-            max-height: 100px;
-            object-fit: cover;
-            cursor: pointer; /* Make the thumbnail clickable */
-        }
-
-        /* Modal styles */
-        .modal-dialog-centered {
-            display: flex;
-            align-items: center;
-            min-height: calc(100% - 1rem);
-        }
-
-        .modal-body {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-        }
-
-            .modal-body img {
-                max-width: 90%;
-                max-height: 90vh;
-                object-fit: contain;
-            }
-
-        .description-textarea {
-            width: 100%; /* Make the textarea take up the full width of the cell */
-            box-sizing: border-box; /* Include padding and border in the element's total width and height */
-            resize: vertical; /* Allow vertical resizing only */
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <h2 class="text-center mb-4">Admin Panel</h2>
-
-        <!-- Rapports en attente -->
-        <div class="card p-3">
-            <h4 class="mb-3">Rapports en attente</h4>
-            <table class="table table-striped">
-                <thead class="table-dark">
-                    <tr>
-                        <th>ID</th>
-                        <th>Date</th>
-                        <th>Image</th>
-                        <th>Audio</th>
-                        <th>Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var report in Model.PendingReports)
-                    {
-                        <tr>
-                            <td>@report.Id</td>
-                            <td>@report.Date_Time</td>
-                            <td>
-                                @if (!string.IsNullOrEmpty(report.Image))
-                                {
-                                    <img src="/uploads/@report.Image" alt="Report Image" class="report-image" data-bs-toggle="modal" data-bs-target="#imageModal" onclick="showImageInModal('/uploads/@report.Image')" />
-                                }
-                            </td>
-                            <td>
-                                @if (!string.IsNullOrEmpty(report.Audio))
-                                {
-                                    <audio controls>
-                                        <source src="/uploads/@report.Audio">
-                                        Your browser does not support the audio element.
-                                    </audio>
-                                }
-                            </td>
-                            <td>
-                                <form id="validate-form-@report.Id" action="/api/reports/validate/@report.Id" method="post" class="actions-container">
-                                    <textarea name="description" id="description-@report.Id" class="form-control" placeholder="Description" rows="1" required>@report.Description</textarea> <br>
-                                    <textarea name="comment" id="comment-@report.Id" class="form-control" placeholder="Commentaire" rows="1" required></textarea><br>
-                                    <button type="submit" class="btn btn-success">Valider</button>
-                                    <button type="button" class="btn btn-danger" onclick="deleteReport(@report.Id)">Rejeter</button>
-                                </form>
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
+<section class="card shadow-sm">
+    <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+            <h2 class="h4 mb-0">Validated reports <span class="badge text-bg-success">@Model.Validated.Total</span></h2>
+            <form method="get" asp-action="Index" class="d-flex gap-1" role="search">
+                <input type="search" name="search" value="@Model.Search" class="form-control form-control-sm" placeholder="Search text" aria-label="Search validated reports" />
+                <button type="submit" class="btn btn-outline-secondary btn-sm">Search</button>
+            </form>
         </div>
 
-        <!-- Rapports Validés -->
-        <div class="card p-3">
-            <h4 class="mb-3">Rapports Validés</h4>
-            <table class="table table-striped">
-                <thead class="table-dark">
-                    <tr>
-                        <th>ID</th>
-                        <th>Description</th>
-                        <th>Commentaire</th>
-                        <th>Date</th>
-                        <th>Date Validation</th>
-                        <th>Audio</th>
-                        <th>Image</th>
-                        <th></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var validated in Model.ValidatedReports)
-                    {
-                        <tr id="validated-row-@validated.Id">
-                            <td>@validated.Id</td>
-                            <td>@validated.Description</td>
-                            <td>@validated.Comment</td>
-                            <td>@validated.Date_Time</td>
-                            <td>@validated.Date_Time_Validation</td>
-                            <td>
-                                @if (!string.IsNullOrEmpty(validated.Audio))
-                                {
-                                    <audio controls>
-                                        <source src="/uploads/@validated.Audio">
-                                        Your browser does not support the audio element.
-                                    </audio>
-                                }
-                            </td>
-                            <td>
-                                @if (!string.IsNullOrEmpty(validated.Image))
-                                {
-                                    <img src="/uploads/@validated.Image" alt="Validated Report Image" class="report-image" data-bs-toggle="modal" data-bs-target="#imageModal" onclick="showImageInModal('/uploads/@validated.Image')" />
-                                }
-                            </td>
-                            <td class="text-end">
-                                <button type="button" class="btn btn-warning btn-sm" onclick="deleteValidatedReport(@validated.Id)">Supprimer</button>
-                            </td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
-        </div>
+        @if (Model.Validated.Total == 0)
+        {
+            <p class="mb-0">No validated report@(string.IsNullOrEmpty(Model.Search) ? "" : " for this search").</p>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table align-middle">
+                    <thead class="table-light">
+                        <tr><th>#</th><th>Incident</th><th>Media</th><th class="w-50">Public text</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var report in Model.Validated.Items)
+                        {
+                            <tr>
+                                <td>@report.Id</td>
+                                <td class="small">
+                                    <div>@report.Date_Time.ToString("yyyy-MM-dd HH:mm") UTC</div>
+                                    <a href="@OsmLink(report.Latitude, report.Longitude)" target="_blank" rel="noopener noreferrer">View on map</a>
+                                    <div class="text-muted">validated @report.Date_Time_Validation.ToString("yyyy-MM-dd")@(report.ValidatedBy is null ? "" : $" by {report.ValidatedBy}")</div>
+                                </td>
+                                <td>
+                                    @if (!string.IsNullOrEmpty(report.Image))
+                                    {
+                                        <img src="/uploads/@report.Image" alt="Photo of report @report.Id" class="report-image" data-full-src="/uploads/@report.Image" />
+                                    }
+                                    @if (!string.IsNullOrEmpty(report.Audio))
+                                    {
+                                        <audio controls preload="none" src="/uploads/@report.Audio" class="d-block mt-1"></audio>
+                                    }
+                                </td>
+                                <td>
+                                    <form method="post" asp-action="UpdateValidated" asp-route-id="@report.Id" asp-route-validatedPage="@Model.Validated.Page">
+                                        <textarea name="description" class="form-control form-control-sm mb-1" rows="2" maxlength="2000" aria-label="Description">@report.Description</textarea>
+                                        <textarea name="comment" class="form-control form-control-sm mb-1" rows="1" maxlength="1000" required aria-label="Comment">@report.Comment</textarea>
+                                        <button type="submit" class="btn btn-outline-primary btn-sm">Save</button>
+                                    </form>
+                                </td>
+                                <td>
+                                    <form method="post" asp-action="DeleteValidated" asp-route-id="@report.Id" asp-route-validatedPage="@Model.Validated.Page" data-confirm="Remove report #@report.Id from the map?">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm">Delete</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <partial name="_Pager" model="(Model.Validated.Page, Model.Validated.TotalPages, (Func<int, string>)(p => PageUrl(Model.Pending.Page, p)))" />
+        }
+    </div>
+</section>
 
-        <!-- Modal for displaying the large image -->
-        <div class="modal fade" id="imageModal" tabindex="-1" aria-labelledby="imageModalLabel" aria-hidden="true">
-            <div class="modal-dialog modal-dialog-centered modal-lg">
-                <div class="modal-content">
-                    <div class="modal-body">
-                        <img src="" alt="Large Image" id="largeImage" />
-                    </div>
-                </div>
+<div class="modal fade" id="imageModal" tabindex="-1" aria-label="Photo" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+            <div class="modal-body text-center">
+                <img src="" alt="Report photo, full size" id="largeImage" class="img-fluid" />
             </div>
         </div>
     </div>
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script>
-        function deleteReport(id) {
-            fetch(`/api/reports/${id}`, {
-                method: "DELETE"
-            }).then(response => {
-                if (response.ok) {
-                    alert("Report supprimé !");
-                    location.reload();
-                } else {
-                    alert("Erreur lors de la suppression");
-                }
-            }).catch(error => console.error("Erreur :", error));
-        }
-
-        function deleteValidatedReport(id) {
-            fetch(`/api/reports/DeleteValidated/${id}`, {
-                method: "DELETE"
-            }).then(response => {
-                if (response.ok) {
-                    alert("Report supprimé !");
-                    location.reload();
-                } else {
-                    alert("Erreur lors de la suppression");
-                }
-            }).catch(error => console.error("Erreur :", error));
-        }
-
-        function showImageInModal(imageUrl) {
-            document.getElementById('largeImage').src = imageUrl;
-        }
-    </script>
-</body>
-</html>
+</div>

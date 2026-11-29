@@ -1,0 +1,72 @@
+@model ModeratorsViewModel
+@{
+    ViewData["Title"] = "Accounts";
+}
+<h1 class="h4">Moderation accounts</h1>
+<p class="text-muted small">Moderators validate, reject and edit reports. Administrators can also manage accounts.
+    Disabling an account, changing its role or resetting its password signs it out immediately.</p>
+
+<div class="table-responsive mb-4">
+    <table class="table align-middle">
+        <thead class="table-light"><tr><th>User</th><th>Role and status</th><th>Created</th><th>Last sign-in</th><th>Reset password</th></tr></thead>
+        <tbody>
+            @foreach (var m in Model.Moderators)
+            {
+                var self = m.Id == Model.CurrentModeratorId;
+                <tr>
+                    <td>@m.UserName @(self ? "(you)" : "")</td>
+                    <td>
+                        <form method="post" asp-action="Update" asp-route-id="@m.Id" class="d-flex gap-1">
+                            <select name="role" class="form-select form-select-sm" aria-label="Role" disabled="@self">
+                                @foreach (var role in ModeratorRoles.All)
+                                {
+                                    <option value="@role" selected="@(role == m.Role)">@role</option>
+                                }
+                            </select>
+                            <select name="isActive" class="form-select form-select-sm" aria-label="Status" disabled="@self">
+                                <option value="true" selected="@m.IsActive">Active</option>
+                                <option value="false" selected="@(!m.IsActive)">Disabled</option>
+                            </select>
+                            @if (!self)
+                            {
+                                <button type="submit" class="btn btn-outline-primary btn-sm">Save</button>
+                            }
+                        </form>
+                    </td>
+                    <td class="small">@m.CreatedAt.ToString("yyyy-MM-dd")</td>
+                    <td class="small">@(m.LastLoginAt?.ToString("yyyy-MM-dd HH:mm") ?? "never")</td>
+                    <td>
+                        <form method="post" asp-action="ResetPassword" asp-route-id="@m.Id" class="d-flex gap-1">
+                            <input type="password" name="newPassword" class="form-control form-control-sm" minlength="12" autocomplete="new-password" placeholder="New password" aria-label="New password for @m.UserName" required />
+                            <button type="submit" class="btn btn-outline-secondary btn-sm">Reset</button>
+                        </form>
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+<h2 class="h5">New account</h2>
+<form method="post" asp-action="Create" class="row g-2 align-items-end">
+    <div class="col-sm-4">
+        <label class="form-label small" for="userName">User name</label>
+        <input type="text" id="userName" name="userName" class="form-control form-control-sm" required minlength="3" maxlength="64" autocomplete="off" />
+    </div>
+    <div class="col-sm-4">
+        <label class="form-label small" for="password">Password (12 characters minimum)</label>
+        <input type="password" id="password" name="password" class="form-control form-control-sm" required minlength="12" autocomplete="new-password" />
+    </div>
+    <div class="col-sm-2">
+        <label class="form-label small" for="role">Role</label>
+        <select id="role" name="role" class="form-select form-select-sm">
+            @foreach (var role in ModeratorRoles.All)
+            {
+                <option value="@role">@role</option>
+            }
+        </select>
+    </div>
+    <div class="col-sm-2">
+        <button type="submit" class="btn btn-danger btn-sm w-100">Create</button>
+    </div>
+</form>
