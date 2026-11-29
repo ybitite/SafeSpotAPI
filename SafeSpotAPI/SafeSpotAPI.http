@@ -1,7 +1,31 @@
 @SafeSpotAPI_HostAddress = http://localhost:5266
 
-GET {{SafeSpotAPI_HostAddress}}/weatherforecast/
+### List validated reports (public, used by the Android app)
+GET {{SafeSpotAPI_HostAddress}}/api/reports
 Accept: application/json
 
-###
+### Submit a report (public). Image and audio parts are optional.
+POST {{SafeSpotAPI_HostAddress}}/api/reports
+Content-Type: multipart/form-data; boundary=SafeSpot
 
+--SafeSpot
+Content-Disposition: form-data; name="description"
+
+Street light broken
+--SafeSpot
+Content-Disposition: form-data; name="longitude"
+
+7.44744
+--SafeSpot
+Content-Disposition: form-data; name="latitude"
+
+46.94809
+--SafeSpot
+Content-Disposition: form-data; name="date_Time"
+
+2025-02-13T04:31:00Z
+--SafeSpot--
+
+### Moderation panel (Basic auth, Admin:Username / Admin:Password)
+GET {{SafeSpotAPI_HostAddress}}/admin
+Authorization: Basic admin change-me

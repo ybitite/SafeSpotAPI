@@ -361,3 +361,7 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Local environment variables (secrets)
+.env
+# User uploads (images, voice memos) are runtime data, not source code
+SafeSpotAPI/wwwroot/uploads/*
