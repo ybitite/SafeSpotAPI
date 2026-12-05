@@ -1,201 +1,77 @@
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using SafeSpotAPI.Data;
-using SafeSpotAPI.Models;
-using System.Collections.Generic;
+using Microsoft.AspNetCore.RateLimiting;
+using SafeSpotAPI.Contracts;
+using SafeSpotAPI.Services;
 
 namespace SafeSpotAPI.Controllers
 {
-
-    [Route("api/reports")]
+    /// <summary>
+    /// Public API used by the SafeSpot Android app: list validated reports, submit a new report.
+    /// No cookie authentication is involved, hence no antiforgery token.
+    /// </summary>
     [ApiController]
-    public class ReportsController : Controller
+    [Route("api/reports")]
+    [IgnoreAntiforgeryToken]
+    public class ReportsController : ControllerBase
     {
-        private readonly ReportDbContext _db;
-        private readonly ILogger<ReportsController> _logger;
-        private readonly IWebHostEnvironment _webHostEnvironment;
+        /// <summary>Whole multipart request: two files of 10 MB plus the text fields.</summary>
+        private const long MaxRequestBytes = 21 * 1024 * 1024;
 
-        public ReportsController(ReportDbContext contextDb, ILogger<ReportsController> logger, IWebHostEnvironment webHostEnvironment)
+        private readonly ReportService _reports;
+
+        public ReportsController(ReportService reports)
         {
-            _db = contextDb;
-            _logger = logger;
-            _webHostEnvironment = webHostEnvironment;
+            _reports = reports;
         }
 
+        /// <summary>
+        /// Lists validated reports, newest first. The body stays a JSON array (as in 2025); paging
+        /// information is in the X-Total-Count, X-Page and X-Page-Size headers.
+        /// </summary>
         [HttpGet]
-        public async Task<ActionResult<IEnumerable<ReportValidated>>> GetReports()
+        [ProducesResponseType(typeof(IEnumerable<ValidatedReportDto>), StatusCodes.Status200OK)]
+        public async Task<ActionResult<IEnumerable<ValidatedReportDto>>> GetReports([FromQuery] PageQuery query, CancellationToken ct)
         {
-            return await _db.ValidatedReports.ToListAsync();
+            var (items, total) = await _reports.GetValidatedPageAsync(query, ct);
+            Response.Headers["X-Total-Count"] = total.ToString();
+            Response.Headers["X-Page"] = query.Page.ToString();
+            Response.Headers["X-Page-Size"] = query.PageSize.ToString();
+            return Ok(items);
         }
 
-        [HttpGet("{id}")]
-        public async Task<ActionResult<ReportValidated>> GetReport(int id)
+        /// <summary>Gets one validated report.</summary>
+        [HttpGet("{id:int}")]
+        [ProducesResponseType(typeof(ValidatedReportDto), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        public async Task<ActionResult<ValidatedReportDto>> GetReport(int id, CancellationToken ct)
         {
-            var reportValidated = await _db.ValidatedReports.FindAsync(id);
-            if (reportValidated == null)
-                return NotFound();
-            return reportValidated;
+            var report = await _reports.GetValidatedAsync(id, ct);
+            return report is null ? NotFound() : Ok(report);
         }
 
+        /// <summary>
+        /// Submits a report (multipart/form-data). It stays pending until a moderator validates it.
+        /// Limited per IP address (see RateLimiting settings).
+        /// </summary>
         [HttpPost]
-        public async Task<ActionResult<Report>> AddReport([FromForm] Report report, IFormFile? image, IFormFile? audio)
+        [Consumes("multipart/form-data")]
+        [EnableRateLimiting(RateLimitPolicies.Submit)]
+        [RequestSizeLimit(MaxRequestBytes)]
+        [RequestFormLimits(MultipartBodyLengthLimit = MaxRequestBytes)]
+        [ProducesResponseType(typeof(CreatedReportDto), StatusCodes.Status201Created)]
+        [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+        public async Task<IActionResult> AddReport([FromForm] CreateReportRequest request, CancellationToken ct)
         {
-            _logger.LogInformation("AddReport action called.");
-
-            if (report == null)
+            var result = await _reports.CreateAsync(request, ct);
+            if (!result.Succeeded)
             {
-                _logger.LogError("AddReport: report is null.");
-                return BadRequest("Le rapport ne peut pas être vide");
+                ModelState.AddModelError("file", result.Error!);
+                return ValidationProblem(ModelState);
             }
-
-            _logger.LogInformation($"AddReport: Report data - Description: {report.Description}, Longitude: {report.Longitude}, Latitude: {report.Latitude}, Date_Time: {report.Date_Time}");
-
-            // Gestion de l'image
-            if (image != null && image.Length > 0)
-            {
-                _logger.LogInformation($"AddReport: Image received - FileName: {image.FileName}, Length: {image.Length}");
-
-                var fileName = Guid.NewGuid().ToString() + Path.GetExtension(image.FileName);
-                var filePath = Path.Combine(_webHostEnvironment.ContentRootPath, "wwwroot", "uploads", fileName);
-
-                Directory.CreateDirectory(Path.GetDirectoryName(filePath));
-
-                try
-                {
-                    using (var fileStream = new FileStream(filePath, FileMode.Create))
-                    {
-                        await image.CopyToAsync(fileStream);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error saving image to disk.");
-                    return StatusCode(500, "Error saving image.");
-                }
-
-                report.Image = fileName;
-            }
-            else
-            {
-                _logger.LogInformation("AddReport: No image received.");
-            }
-
-            // Gestion de l'audio
-            if (audio != null && audio.Length > 0)
-            {
-                _logger.LogInformation($"AddReport: Audio received - FileName: {audio.FileName}, Length: {audio.Length}");
-
-                var audioFileName = Guid.NewGuid().ToString() + Path.GetExtension(audio.FileName);
-                var audioFilePath = Path.Combine(_webHostEnvironment.ContentRootPath, "wwwroot", "uploads", audioFileName);
-
-                Directory.CreateDirectory(Path.GetDirectoryName(audioFilePath));
-
-                try
-                {
-                    using (var fileStream = new FileStream(audioFilePath, FileMode.Create))
-                    {
-                        await audio.CopyToAsync(fileStream);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error saving audio to disk.");
-                    return StatusCode(500, "Error saving audio.");
-                }
-
-                report.Audio = audioFileName;
-            }
-            else
-            {
-                _logger.LogInformation("AddReport: No audio received.");
-            }
-
-            _db.Reports.Add(report);
-            await _db.SaveChangesAsync();
-
-            _logger.LogInformation($"AddReport: Report added successfully - ID: {report.Id}");
-
-            return CreatedAtAction(nameof(GetReport), new { id = report.Id }, report);
-        }
-        public class ValidateRequest
-        {
-            public string Comment { get; set; }
-        }
-
-        [HttpPost("validate/{id}")]
-        public async Task<IActionResult> ValidateReport(int id, [FromForm] ValidateRequest request)
-        {
-            if (request == null || string.IsNullOrEmpty(request.Comment))
-                return BadRequest("Le commentaire est requis pour la validation.");
-
-            // Recherche du rapport dans la table Reports
-            var report = await _db.Reports.FindAsync(id);
-            if (report == null)
-                return NotFound();
-
-            // Création du rapport validé
-            var validatedReport = new ReportValidated
-            {
-                Longitude = report.Longitude,
-                Latitude = report.Latitude,
-                Date_Time = report.Date_Time,
-                Description = report.Description,
-                Image = report.Image,
-                Audio = report.Audio,
-                Comment = request.Comment,
-                Date_Time_Validation = DateTime.UtcNow
-            };
-
-            // Ajouter le rapport validé dans la table ValidatedReports
-            _db.ValidatedReports.Add(validatedReport);
-
-
-            // Supprimer le rapport de la table Reports
-            _db.Reports.Remove(report);
-
-            // Sauvegarder les modifications dans la base de données
-            await _db.SaveChangesAsync();
-
-            // Redirection vers la page d'administration après validation
-            return Redirect("https://safespotapi20250207214631.azurewebsites.net/admin");
-        }
-
-        [HttpDelete("{id}")]
-        public async Task<IActionResult> DeleteReport(int id)
-        {
-            var report = await _db.Reports.FindAsync(id);
-            if (report == null)
-                return NotFound();
-
-            _db.Reports.Remove(report);
-            await _db.SaveChangesAsync();
-
-            return NoContent();
-        }
-        [HttpDelete("DeleteValidated/{id}")]
-        public async Task<IActionResult> DeleteReportValidated(int id)
-        {
-            var reportValidated = await _db.ValidatedReports.FindAsync(id);
-            if (reportValidated == null)
-                return NotFound();
-
-            _db.ValidatedReports.Remove(reportValidated);
-            await _db.SaveChangesAsync();
-
-            return NoContent();
-        }
-
-        [HttpGet("admin")]
-        public async Task<IActionResult> AdminPanel()
-        {
-            var viewModel = new AdminViewModel
-            {
-                PendingReports = await _db.Reports.ToListAsync(),
-                ValidatedReports = await _db.ValidatedReports.ToListAsync()
-            };
-
-            return View(viewModel);
+            var created = new CreatedReportDto(result.Id!.Value, "pending", DateTime.UtcNow);
+            // Pending reports are not public: no Location header pointing to GET /api/reports/{id}.
+            return StatusCode(StatusCodes.Status201Created, created);
         }
     }
 }

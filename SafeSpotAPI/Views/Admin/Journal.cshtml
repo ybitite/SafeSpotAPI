@@ -1,0 +1,32 @@
+@model JournalViewModel
+@{
+    ViewData["Title"] = "Journal";
+    string PageUrl(int p) => Url.Action("Journal", new { page = p })!;
+}
+<h1 class="h4">Moderation journal</h1>
+<p class="text-muted small">Every validation, rejection, edit, deletion and account change, newest first.</p>
+@if (Model.Entries.Total == 0)
+{
+    <p>No action recorded yet.</p>
+}
+else
+{
+    <div class="table-responsive">
+        <table class="table table-sm align-middle">
+            <thead class="table-light"><tr><th>When (UTC)</th><th>Who</th><th>Action</th><th>Report</th><th>Details</th></tr></thead>
+            <tbody>
+                @foreach (var entry in Model.Entries.Items)
+                {
+                    <tr>
+                        <td class="text-nowrap">@entry.At.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                        <td>@entry.ModeratorUserName</td>
+                        <td>@entry.Action</td>
+                        <td>@(entry.ReportId?.ToString() ?? "")</td>
+                        <td class="small">@entry.Details</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <partial name="_Pager" model="(Model.Entries.Page, Model.Entries.TotalPages, (Func<int, string>)PageUrl)" />
+}
